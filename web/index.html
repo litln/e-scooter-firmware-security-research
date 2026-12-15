@@ -34,10 +34,11 @@
         </div>
         <details class="advanced">
           <summary>Extra GATT service UUIDs (advanced)</summary>
-          <p>Web Bluetooth only lets this page see services it asked for up front. The Nordic
-          UART service (Ninebot/Xiaomi BLE-UART) is always requested. Add a comma-separated list
-          of other 128-bit service UUIDs here before connecting if you need to inspect something
-          else on the same device.</p>
+          <p>Web Bluetooth only lets this page see services it asked for up front. The classic
+          Nordic UART service and the Ninebot custom service (used by newer Encryption2 vehicles
+          like the Max G3) are always requested. Add a comma-separated list of other 128-bit
+          service UUIDs here before connecting if you need to inspect something else on the same
+          device.</p>
           <input id="extraServices" type="text" placeholder="e.g. 0000ffe0-0000-1000-8000-00805f9b34fb">
         </details>
       </section>
@@ -54,6 +55,7 @@
         <div class="handshake-head">
           <button id="handshakeBtn" disabled>Run auth handshake</button>
           <span id="handshakeStatus" class="status-text">Not started</span>
+          <span id="protocolBadge" class="protocol-badge hidden"></span>
         </div>
 
         <ol id="handshakeSteps" class="steps">

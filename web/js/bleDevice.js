@@ -20,7 +20,8 @@ export const DEFAULT_OPTIONAL_SERVICES = [
   'generic_attribute',
   'device_information',
   'battery_service',
-  '6e400001-b5a3-f393-e0a9-e50e24dcca9e', // Nordic UART Service (Ninebot/Xiaomi BLE-UART)
+  '6e400001-b5a3-f393-e0a9-e50e24dcca9e', // Nordic UART Service (legacy Ninebot/Xiaomi BLE-UART)
+  '6e400001-0000-0000-006e-696e65626f74', // Ninebot custom service (Encryption2 -- Max G3 and similar)
 ];
 
 export class BleLog {

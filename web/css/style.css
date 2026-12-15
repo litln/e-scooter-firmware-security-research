@@ -175,6 +175,18 @@ th { color: var(--muted); font-weight: 500; font-size: 0.78rem; text-transform: 
 /* --- Handshake step tracker --- */
 .handshake-head { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
 
+.protocol-badge {
+  font-size: 0.72rem;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+  text-transform: uppercase;
+  padding: 3px 9px;
+  border-radius: 999px;
+  background: var(--accent-dim);
+  color: var(--accent);
+}
+.protocol-badge.v2 { background: #3a2f5c; color: #c3a9f0; }
+
 .steps {
   display: flex;
   list-style: none;

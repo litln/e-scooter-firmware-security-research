@@ -1,7 +1,14 @@
 import { BleDevice, BleLog, propertySummary } from './bleDevice.js';
 import { NinebotSession, SessionStatus } from './ninebotSession.js';
+import { NinebotSessionV2, V2_DASHBOARD } from './ninebotSessionV2.js';
 import { DASHBOARD } from './ninebotRegisters.js';
 import { hex } from './util.js';
+
+// Legacy fail() messages that mean "nothing answered at all" rather than "answered, but then
+// something else went wrong" (e.g. pairing timeout, bad auth) -- only these are worth silently
+// retrying on the newer Encryption2 protocol, since a vehicle that got further than this IS
+// speaking the legacy protocol and switching away from it would just be confusing.
+const LEGACY_NO_ANSWER_PATTERNS = [/Nordic UART service/, /No response to INIT/];
 
 const log = new BleLog();
 const ble = new BleDevice(log);
@@ -19,6 +26,7 @@ const logPanel = el('log');
 const logOutput = el('logOutput');
 const handshakeBtn = el('handshakeBtn');
 const handshakeStatus = el('handshakeStatus');
+const protocolBadge = el('protocolBadge');
 const pairingCallout = el('pairingCallout');
 const pairingProgressBar = el('pairingProgressBar');
 const pairingProgressText = el('pairingProgressText');
@@ -66,10 +74,8 @@ connectBtn.addEventListener('click', async () => {
     connectStatus.textContent = `Connected: ${ble.device.name || ble.device.id}`;
     tabsNav.classList.remove('hidden');
     renderInspector();
-    session = new NinebotSession(ble);
-    session.onStatusChange(renderHandshakeStatus);
-    session.onPairingProgress(renderPairingProgress);
-    renderHandshakeStatus(session.status);
+    session = null;
+    renderHandshakeStatus(SessionStatus.NOT_STARTED);
     handshakeBtn.disabled = false;
     renderRegisterTable();
   } catch (err) {
@@ -148,28 +154,43 @@ function renderCharacteristicRow(characteristic) {
 }
 
 // --- Ninebot status tab ---
-// Which step is "current" for each status -- everything before it is done, everything after is
-// still pending. FAILED keeps whatever step was current when it broke, marked as failed instead.
+// Unified across both protocols: legacy (ninebotSession.js) and Encryption2 (ninebotSessionV2.js)
+// share the string values 'NOT_STARTED' / 'AWAITING_PAIRING_BUTTON' / 'AUTHENTICATED' / 'FAILED',
+// so a single map covers both -- only the in-between phase names differ per protocol, and each
+// still lands on the same 4-step tracker. AUTHENTICATING (V2 only, the AUTH phase) shares step
+// index 3 with "Authenticated" since legacy has no separate visible phase for it.
 const STEP_FOR_STATUS = {
-  [SessionStatus.NOT_STARTED]: -1,
-  [SessionStatus.LOOKING_FOR_UART]: 0,
-  [SessionStatus.AWAITING_INIT]: 1,
-  [SessionStatus.AWAITING_PAIRING_BUTTON]: 2,
-  [SessionStatus.AUTHENTICATED]: 4, // past the last step -- all done
+  NOT_STARTED: -1,
+  LOOKING_FOR_UART: 0,
+  LOOKING_FOR_SERVICE: 0,
+  AWAITING_INIT: 1,
+  EXCHANGING_CHALLENGE: 1,
+  AWAITING_PAIRING_BUTTON: 2,
+  AUTHENTICATING: 3,
+  AUTHENTICATED: 4, // past the last step -- all done
+};
+const STATUS_LABELS = {
+  NOT_STARTED: 'Not started',
+  LOOKING_FOR_UART: 'Looking for Nordic UART service...',
+  LOOKING_FOR_SERVICE: 'Looking for the Ninebot/Nordic UART service (Encryption2)...',
+  AWAITING_INIT: 'Exchanging session key (INIT)...',
+  EXCHANGING_CHALLENGE: 'Exchanging the pairing challenge (PRE_COMM)...',
+  AWAITING_PAIRING_BUTTON: 'Waiting for you to confirm pairing on the scooter...',
+  AUTHENTICATING: 'Verifying the pairing password (AUTH)...',
+  AUTHENTICATED: 'Authenticated — handshake succeeded',
 };
 let lastLiveStep = 0;
 
 function renderHandshakeStatus(status, failReason) {
-  const labels = {
-    [SessionStatus.NOT_STARTED]: 'Not started',
-    [SessionStatus.LOOKING_FOR_UART]: 'Looking for Nordic UART service...',
-    [SessionStatus.AWAITING_INIT]: 'Exchanging session key (INIT)...',
-    [SessionStatus.AWAITING_PAIRING_BUTTON]: 'Waiting for you to confirm pairing on the scooter...',
-    [SessionStatus.AUTHENTICATED]: 'Authenticated — handshake succeeded',
-    [SessionStatus.FAILED]: `Failed: ${failReason ?? ''}`,
-  };
-  handshakeStatus.textContent = labels[status] ?? status;
+  handshakeStatus.textContent = status === SessionStatus.FAILED
+    ? `Failed: ${failReason ?? ''}`
+    : (STATUS_LABELS[status] ?? status);
   handshakeStatus.classList.toggle('error', status === SessionStatus.FAILED);
+
+  const isV2 = session instanceof NinebotSessionV2;
+  protocolBadge.classList.toggle('hidden', status === SessionStatus.NOT_STARTED);
+  protocolBadge.classList.toggle('v2', isV2);
+  protocolBadge.textContent = isV2 ? 'Encryption2 (Max G3-class)' : 'Legacy';
 
   if (status !== SessionStatus.FAILED && status in STEP_FOR_STATUS) {
     lastLiveStep = STEP_FOR_STATUS[status];
@@ -206,16 +227,35 @@ function renderPairingProgress({ attempt, remainingMs, totalMs }) {
 }
 
 handshakeBtn.addEventListener('click', async () => {
-  if (!session) return;
+  if (!ble.device) return;
   handshakeBtn.disabled = true;
   lastLiveStep = 0;
-  await session.start(ble.device?.name);
+
+  session = new NinebotSession(ble);
+  session.onStatusChange(renderHandshakeStatus);
+  session.onPairingProgress(renderPairingProgress);
+  let status = await session.start(ble.device?.name);
+
+  if (status === SessionStatus.FAILED && LEGACY_NO_ANSWER_PATTERNS.some((re) => re.test(session.failReason || ''))) {
+    session.note('No answer on the legacy protocol -- trying the newer Encryption2 protocol used by the Max G3 and similar models...');
+    const v2 = new NinebotSessionV2(ble);
+    v2.onStatusChange(renderHandshakeStatus);
+    v2.onPairingProgress(renderPairingProgress);
+    session = v2;
+    lastLiveStep = 0;
+    status = await v2.start(ble.device?.name);
+  }
+  renderRegisterTable();
 });
+
+function currentDashboard() {
+  return session instanceof NinebotSessionV2 ? V2_DASHBOARD : DASHBOARD;
+}
 
 function renderRegisterTable() {
   registerTableBody.innerHTML = '';
   const authenticated = session?.status === SessionStatus.AUTHENTICATED;
-  for (const desc of DASHBOARD) {
+  for (const desc of currentDashboard()) {
     const tr = document.createElement('tr');
 
     const labelTd = document.createElement('td');
