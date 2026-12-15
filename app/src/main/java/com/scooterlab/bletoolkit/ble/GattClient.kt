@@ -72,6 +72,13 @@ class GattClient(
         _log.tryEmit(GattLogEntry(System.currentTimeMillis(), direction, message, bytes))
     }
 
+    /** Lets a protocol layer built on top of this client (see [com.scooterlab.bletoolkit.protocol.NinebotSession])
+     *  narrate its own higher-level steps into the same Log tab as the raw GATT ops above, so the
+     *  log reads as a story ("asked for a session key, got one, now waiting on you") instead of
+     *  just hex dumps. */
+    fun note(message: String) = emit(LogDirection.INFO, message)
+    fun noteError(message: String) = emit(LogDirection.ERROR, message)
+
     private val callback = object : BluetoothGattCallback() {
         override fun onConnectionStateChange(g: BluetoothGatt, status: Int, newState: Int) {
             when (newState) {

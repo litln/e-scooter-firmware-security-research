@@ -31,6 +31,12 @@ sealed class SessionStatus {
     data class Failed(val reason: String) : SessionStatus()
 }
 
+/** Live progress during [SessionStatus.AwaitingPairingButtonPress] -- without this the UI has no
+ *  way to show the difference between "actively retrying, plenty of time left" and "stuck",
+ *  which is exactly what reads as broken even though it's just waiting on a physical button
+ *  press. */
+data class PairingProgress(val attempt: Int, val remainingMs: Long, val totalMs: Long)
+
 /**
  * Orchestrates the Ninebot BLE-UART handshake and register read/write on top of [GattClient],
  * using [NbCrypto] for the session cipher. See [GattClient] for why Android forces this to be
@@ -51,6 +57,11 @@ class NinebotSession(private val gatt: GattClient, private val scope: CoroutineS
     private val _status = MutableStateFlow<SessionStatus>(SessionStatus.NotStarted)
     val status: StateFlow<SessionStatus> = _status
 
+    private val _pairingProgress = MutableStateFlow<PairingProgress?>(null)
+    /** Non-null only while [status] is [SessionStatus.AwaitingPairingButtonPress]; drive a
+     *  countdown/progress bar from this instead of guessing from elapsed wall-clock time. */
+    val pairingProgress: StateFlow<PairingProgress?> = _pairingProgress
+
     /** Finds the Nordic UART characteristics among already-discovered services. */
     private fun bindCharacteristics(): Boolean {
         val service = gatt.services.value.find { it.uuid == NordicUart.SERVICE_UUID } ?: return false
@@ -62,23 +73,27 @@ class NinebotSession(private val gatt: GattClient, private val scope: CoroutineS
     /** Runs the full INIT/PING/PAIR handshake. Suspends (potentially for a while) if the
      *  scooter needs its power button pressed to confirm a brand-new pairing -- that's not a
      *  bug, it's the same physical-presence check the official app relies on. */
-    suspend fun start(deviceName: String?, pairingWaitMs: Long = 60_000): SessionStatus {
+    suspend fun start(deviceName: String?, pairingWaitMs: Long = 90_000): SessionStatus {
         _status.value = SessionStatus.LookingForUartService
+        gatt.note("Looking for the Nordic UART service...")
         if (!bindCharacteristics()) {
             return fail("Nordic UART service (6e400001-...) not found on this device. This session layer only speaks the Ninebot BLE-UART protocol; use the GATT Inspector for anything else.")
         }
+        gatt.note("Found it. Subscribing to notifications...")
 
         crypto.setName((deviceName ?: "Unnamed").encodeToByteArray())
         collectJob = scope.launch { collectNotifications() }
         gatt.setNotificationsEnabled(txChar!!, true)
 
         _status.value = SessionStatus.AwaitingInit
+        gatt.note("Requesting a session key (INIT)...")
         val initResp = request(NbPacket(NbDeviceId.PC, NbDeviceId.ES_BLE, NbCommand.INIT, 0))
             ?: return fail("No response to INIT -- scooter may not support this protocol, or is already connected elsewhere (Ninebot BLE typically allows one controller connection at a time).")
         if (initResp.data.size < 16) return fail("INIT response too short (${initResp.data.size} bytes); unexpected firmware variant.")
         val receivedKey = initResp.data.copyOfRange(0, 16)
         val receivedSerial = initResp.data.copyOfRange(16, initResp.data.size)
         crypto.setBleData(receivedKey)
+        gatt.note("Got a session key. Sending our app key (PING)...")
 
         val pingResp = request(NbPacket(NbDeviceId.PC, NbDeviceId.ES_BLE, NbCommand.PING, 0, appKey))
             ?: return fail("No response to PING after key exchange.")
@@ -86,10 +101,15 @@ class NinebotSession(private val gatt: GattClient, private val scope: CoroutineS
         if (pingResp.dataIndex == 0) {
             // Not paired yet: the scooter needs its power button pressed to confirm.
             _status.value = SessionStatus.AwaitingPairingButtonPress
+            gatt.note("Scooter doesn't recognize this app yet -- it needs the power/light button pressed on the scooter itself to confirm pairing, same as first-time setup in the official app. Waiting...")
             val deadline = System.currentTimeMillis() + pairingWaitMs
             var pairedViaPing = false
             var paired = false
+            var attempt = 0
             while (!paired && System.currentTimeMillis() < deadline) {
+                attempt += 1
+                val remainingMs = (deadline - System.currentTimeMillis()).coerceAtLeast(0)
+                _pairingProgress.value = PairingProgress(attempt, remainingMs, pairingWaitMs)
                 send(NbPacket(NbDeviceId.PC, NbDeviceId.ES_BLE, NbCommand.PAIR, 0, receivedSerial))
                 val resp = withTimeoutOrNull(1500) { inbox.receive() }
                 if (resp != null) {
@@ -101,20 +121,29 @@ class NinebotSession(private val gatt: GattClient, private val scope: CoroutineS
                 }
                 if (!paired) delay(500)
             }
+            _pairingProgress.value = null
             if (!paired) {
-                return fail("Timed out waiting for pairing confirmation. Press and hold the scooter's power button when prompted by the real app, then retry.")
+                return fail(
+                    "Timed out waiting for pairing confirmation. Press and hold the scooter's " +
+                        "power/light button right when you tap “Run auth handshake”, " +
+                        "then retry -- the window is about ${pairingWaitMs / 1000}s.",
+                )
             }
+            gatt.note("Pairing confirmed.")
             if (pairedViaPing) crypto.setAppData(appKey)
         }
 
         // Final PAIR, per the reference client -- committed even if the PING leg already paired.
         request(NbPacket(NbDeviceId.PC, NbDeviceId.ES_BLE, NbCommand.PAIR, 0, receivedSerial))
 
+        gatt.note("Authenticated -- session is live.")
         _status.value = SessionStatus.Authenticated
         return SessionStatus.Authenticated
     }
 
     private fun fail(reason: String): SessionStatus.Failed {
+        gatt.noteError("Failed: $reason")
+        _pairingProgress.value = null
         val failed = SessionStatus.Failed(reason)
         _status.value = failed
         return failed

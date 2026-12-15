@@ -19,8 +19,17 @@ const logPanel = el('log');
 const logOutput = el('logOutput');
 const handshakeBtn = el('handshakeBtn');
 const handshakeStatus = el('handshakeStatus');
-const pairingHint = el('pairingHint');
+const pairingCallout = el('pairingCallout');
+const pairingProgressBar = el('pairingProgressBar');
+const pairingProgressText = el('pairingProgressText');
 const registerTableBody = document.querySelector('#registerTable tbody');
+const stepEls = {
+  uart: document.querySelector('.step[data-step="uart"]'),
+  init: document.querySelector('.step[data-step="init"]'),
+  pair: document.querySelector('.step[data-step="pair"]'),
+  auth: document.querySelector('.step[data-step="auth"]'),
+};
+const STEP_ORDER = ['uart', 'init', 'pair', 'auth'];
 
 if (!BleDevice.isSupported) {
   el('unsupported').classList.remove('hidden');
@@ -59,6 +68,7 @@ connectBtn.addEventListener('click', async () => {
     renderInspector();
     session = new NinebotSession(ble);
     session.onStatusChange(renderHandshakeStatus);
+    session.onPairingProgress(renderPairingProgress);
     renderHandshakeStatus(session.status);
     handshakeBtn.disabled = false;
     renderRegisterTable();
@@ -138,24 +148,67 @@ function renderCharacteristicRow(characteristic) {
 }
 
 // --- Ninebot status tab ---
+// Which step is "current" for each status -- everything before it is done, everything after is
+// still pending. FAILED keeps whatever step was current when it broke, marked as failed instead.
+const STEP_FOR_STATUS = {
+  [SessionStatus.NOT_STARTED]: -1,
+  [SessionStatus.LOOKING_FOR_UART]: 0,
+  [SessionStatus.AWAITING_INIT]: 1,
+  [SessionStatus.AWAITING_PAIRING_BUTTON]: 2,
+  [SessionStatus.AUTHENTICATED]: 4, // past the last step -- all done
+};
+let lastLiveStep = 0;
+
 function renderHandshakeStatus(status, failReason) {
   const labels = {
     [SessionStatus.NOT_STARTED]: 'Not started',
     [SessionStatus.LOOKING_FOR_UART]: 'Looking for Nordic UART service...',
     [SessionStatus.AWAITING_INIT]: 'Exchanging session key (INIT)...',
-    [SessionStatus.AWAITING_PAIRING_BUTTON]: 'Waiting for power-button confirmation...',
-    [SessionStatus.AUTHENTICATED]: '✓ Authenticated — BLE auth handshake succeeded',
-    [SessionStatus.FAILED]: `✗ Failed: ${failReason ?? ''}`,
+    [SessionStatus.AWAITING_PAIRING_BUTTON]: 'Waiting for you to confirm pairing on the scooter...',
+    [SessionStatus.AUTHENTICATED]: 'Authenticated — handshake succeeded',
+    [SessionStatus.FAILED]: `Failed: ${failReason ?? ''}`,
   };
   handshakeStatus.textContent = labels[status] ?? status;
-  pairingHint.classList.toggle('hidden', status !== SessionStatus.AWAITING_PAIRING_BUTTON);
+  handshakeStatus.classList.toggle('error', status === SessionStatus.FAILED);
+
+  if (status !== SessionStatus.FAILED && status in STEP_FOR_STATUS) {
+    lastLiveStep = STEP_FOR_STATUS[status];
+  }
+  STEP_ORDER.forEach((key, i) => {
+    const el2 = stepEls[key];
+    el2.classList.remove('is-active', 'is-done', 'is-failed');
+    if (status === SessionStatus.FAILED) {
+      if (i < lastLiveStep) el2.classList.add('is-done');
+      else if (i === lastLiveStep) el2.classList.add('is-failed');
+    } else if (i < lastLiveStep) {
+      el2.classList.add('is-done');
+    } else if (i === lastLiveStep) {
+      el2.classList.add('is-active');
+    }
+  });
+
+  const waitingForButton = status === SessionStatus.AWAITING_PAIRING_BUTTON;
+  pairingCallout.classList.toggle('hidden', !waitingForButton);
+  if (!waitingForButton) {
+    pairingProgressBar.style.width = '0%';
+    pairingProgressText.innerHTML = '&nbsp;';
+  }
+
   handshakeBtn.disabled = status === SessionStatus.AUTHENTICATED;
   renderRegisterTable();
+}
+
+function renderPairingProgress({ attempt, remainingMs, totalMs }) {
+  const pct = Math.max(0, Math.min(100, (remainingMs / totalMs) * 100));
+  pairingProgressBar.style.width = `${pct}%`;
+  const secondsLeft = Math.ceil(remainingMs / 1000);
+  pairingProgressText.textContent = `Attempt ${attempt} • ${secondsLeft}s left — still sending pairing requests, this is normal.`;
 }
 
 handshakeBtn.addEventListener('click', async () => {
   if (!session) return;
   handshakeBtn.disabled = true;
+  lastLiveStep = 0;
   await session.start(ble.device?.name);
 });
 

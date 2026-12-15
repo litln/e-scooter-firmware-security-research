@@ -30,11 +30,20 @@ export class NinebotSession {
     this.status = SessionStatus.NOT_STARTED;
     this.failReason = null;
     this.statusListeners = [];
+    this.pairingListeners = [];
   }
 
   onStatusChange(fn) {
     this.statusListeners.push(fn);
     return () => { this.statusListeners = this.statusListeners.filter((f) => f !== fn); };
+  }
+
+  /** fn({ attempt, remainingMs, totalMs }) -- fires roughly every ~1.5-2s while
+   *  SessionStatus.AWAITING_PAIRING_BUTTON is active, so the UI can show a live countdown
+   *  instead of one static line that looks the same whether this is working or stuck. */
+  onPairingProgress(fn) {
+    this.pairingListeners.push(fn);
+    return () => { this.pairingListeners = this.pairingListeners.filter((f) => f !== fn); };
   }
 
   setStatus(status, failReason = null) {
@@ -44,8 +53,16 @@ export class NinebotSession {
   }
 
   fail(reason) {
+    this.note(`Failed: ${reason}`, true);
     this.setStatus(SessionStatus.FAILED, reason);
     return SessionStatus.FAILED;
+  }
+
+  /** Narrates a handshake-level step into the Log tab -- separate from the raw TX/RX byte
+   *  entries bleDevice.js already logs, so the log reads as a story ("asked for a session key,
+   *  got one, now waiting on you") instead of just hex dumps. */
+  note(message, isError = false) {
+    this.ble.log?.emit(isError ? 'error' : 'info', message);
   }
 
   bindCharacteristics() {
@@ -57,32 +74,41 @@ export class NinebotSession {
   /** Runs the full INIT/PING/PAIR handshake. May pause (up to pairingWaitMs) if the scooter
    *  needs its power button pressed to confirm a brand-new pairing -- same physical-presence
    *  check the official app relies on, not a bug. */
-  async start(deviceName, pairingWaitMs = 60000) {
+  async start(deviceName, pairingWaitMs = 90000) {
     this.setStatus(SessionStatus.LOOKING_FOR_UART);
+    this.note('Looking for the Nordic UART service...');
     if (!this.bindCharacteristics()) {
       return this.fail('Nordic UART service (6e400001-...) not visible. Either this device doesn\'t expose it, or (Web Bluetooth-specific) it wasn\'t in optionalServices at connect time.');
     }
+    this.note('Found it. Subscribing to notifications...');
 
     await this.crypto.setName(new TextEncoder().encode(deviceName || 'Unnamed'));
     await this.ble.setNotificationsEnabled(this.txChar, true, (bytes) => this.onNotification(bytes));
 
     this.setStatus(SessionStatus.AWAITING_INIT);
+    this.note('Requesting a session key (INIT)...');
     const initResp = await this.request(new NbPacket(DeviceId.PC, DeviceId.ES_BLE, Command.INIT, 0));
     if (!initResp) return this.fail('No response to INIT -- scooter may not support this protocol, or is already connected elsewhere.');
     if (initResp.data.length < 16) return this.fail(`INIT response too short (${initResp.data.length} bytes).`);
     const receivedKey = initResp.data.slice(0, 16);
     const receivedSerial = initResp.data.slice(16);
     await this.crypto.setBleData(receivedKey);
+    this.note('Got a session key. Sending our app key (PING)...');
 
     const pingResp = await this.request(new NbPacket(DeviceId.PC, DeviceId.ES_BLE, Command.PING, 0, this.appKey));
     if (!pingResp) return this.fail('No response to PING after key exchange.');
 
     if (pingResp.dataIndex === 0) {
       this.setStatus(SessionStatus.AWAITING_PAIRING_BUTTON);
+      this.note("Scooter doesn't recognize this app yet -- it needs the power/light button pressed on the scooter itself to confirm pairing, same as first-time setup in the official app. Waiting...");
       const deadline = Date.now() + pairingWaitMs;
       let pairedViaPing = false;
       let paired = false;
+      let attempt = 0;
       while (!paired && Date.now() < deadline) {
+        attempt += 1;
+        const remainingMs = Math.max(0, deadline - Date.now());
+        this.pairingListeners.forEach((fn) => fn({ attempt, remainingMs, totalMs: pairingWaitMs }));
         await this.send(new NbPacket(DeviceId.PC, DeviceId.ES_BLE, Command.PAIR, 0, receivedSerial));
         const resp = await this.inbox.shift(1500);
         if (resp) {
@@ -92,12 +118,14 @@ export class NinebotSession {
         if (!paired) await sleep(500);
       }
       if (!paired) {
-        return this.fail("Timed out waiting for pairing confirmation. Press and hold the scooter's power button when prompted by the real app, then retry.");
+        return this.fail("Timed out waiting for pairing confirmation. Press and hold the scooter's power/light button right when you click “Run auth handshake”, then retry -- the window is about " + Math.round(pairingWaitMs / 1000) + "s.");
       }
+      this.note('Pairing confirmed.');
       if (pairedViaPing) await this.crypto.setAppData(this.appKey);
     }
 
     await this.request(new NbPacket(DeviceId.PC, DeviceId.ES_BLE, Command.PAIR, 0, receivedSerial));
+    this.note('Authenticated -- session is live.');
     this.setStatus(SessionStatus.AUTHENTICATED);
     return SessionStatus.AUTHENTICATED;
   }
