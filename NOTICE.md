@@ -36,6 +36,16 @@ The BLE scanning layer, the generic `GattClient`/GATT inspector (the "does this 
 enforce link-layer auth" diagnostic), all the Compose UI, the ViewModel/session plumbing, and
 the curated register subset's Kotlin decode logic were written for this app, not ported.
 
+## `web/` -- the Web Bluetooth / desktop port
+`web/js/nbcrypto.js`, `web/js/ninebotPacket.js`, `web/js/ninebotRegisters.js` and
+`web/js/ninebotSession.js` are direct JavaScript ports of the Kotlin files named above, line
+for line where the two languages allow it (verified against the Android `NbCrypto.kt` by
+running both on the same fixed test input and diffing the wire-format bytes). Same provenance,
+same AGPL-3.0 obligation as a result (`NbCrypto.kt`/`nbcrypto.js` both trace to dnandha/miauth):
+see `web/README.md` for how that applies to the packaged `.exe` specifically. Everything else
+under `web/` (the Web Bluetooth wrapper, the static file server, the UI) is original to this
+app, same as the Android side's equivalents.
+
 ## What's deliberately *not* included
 No working "unlock" or "lock" write-command was found in the public sources this app draws on --
 `ownbee/ninebot-ble` is read-only (a Home Assistant sensor client), and nothing else reviewed

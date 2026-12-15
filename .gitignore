@@ -10,3 +10,7 @@ captures/
 .cxx/
 *.apk
 *.aab
+web/node_modules/
+web/dist/
+web/sea-prep.blob
+

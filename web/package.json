@@ -1,0 +1,23 @@
+{
+  "name": "ninebot-ble-toolkit-web",
+  "version": "1.0.0",
+  "description": "Local static server for the Web Bluetooth build of Ninebot BLE Toolkit.",
+  "private": true,
+  "type": "module",
+  "main": "server.cjs",
+  "bin": {
+    "ninebot-ble-toolkit": "server.cjs"
+  },
+  "pkg": {
+    "assets": [
+      "index.html",
+      "css/**/*",
+      "js/**/*"
+    ],
+    "targets": [
+      "node18-win-x64"
+    ],
+    "outputPath": "dist"
+  },
+  "license": "AGPL-3.0-or-later"
+}

@@ -1,0 +1,67 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Ninebot BLE Toolkit (Web)</title>
+<link rel="stylesheet" href="css/style.css">
+</head>
+<body>
+  <header>
+    <h1>Ninebot BLE Toolkit <span class="badge">web</span></h1>
+    <p class="subtitle">Runs entirely in this browser tab via Web Bluetooth -- nothing is sent to any server.</p>
+  </header>
+
+  <main>
+    <section id="unsupported" class="panel hidden">
+      <p><strong>Web Bluetooth isn't available in this browser.</strong> Use desktop Chrome or Edge
+      (Windows/macOS/Linux/ChromeOS) or Chrome for Android. Firefox and Safari don't implement
+      Web Bluetooth.</p>
+    </section>
+
+    <section id="connectPanel" class="panel">
+      <div class="row">
+        <button id="connectBtn">Connect to device&hellip;</button>
+        <span id="connectStatus">Not connected</span>
+      </div>
+      <details>
+        <summary>Extra GATT service UUIDs (advanced)</summary>
+        <p>Web Bluetooth only lets this page see services it asked for up front. The Nordic
+        UART service (Ninebot/Xiaomi BLE-UART) is always requested. Add a comma-separated list
+        of other 128-bit service UUIDs here before connecting if you need to inspect something
+        else on the same device.</p>
+        <input id="extraServices" type="text" placeholder="e.g. 0000ffe0-0000-1000-8000-00805f9b34fb" style="width:100%">
+      </details>
+    </section>
+
+    <nav id="tabs" class="tabs hidden">
+      <button class="tab-btn active" data-tab="inspector">GATT Inspector</button>
+      <button class="tab-btn" data-tab="ninebot">Status (Ninebot)</button>
+      <button class="tab-btn" data-tab="log">Log</button>
+    </nav>
+
+    <section id="inspector" class="panel tab-panel"></section>
+
+    <section id="ninebot" class="panel tab-panel hidden">
+      <div class="row">
+        <button id="handshakeBtn" disabled>Run auth handshake</button>
+        <span id="handshakeStatus">Not started</span>
+      </div>
+      <div id="pairingHint" class="hint hidden">&#9888; Press and hold the scooter's power button now to confirm pairing (same as the official app's first-time setup).</div>
+      <table id="registerTable"><tbody></tbody></table>
+    </section>
+
+    <section id="log" class="panel tab-panel hidden">
+      <pre id="logOutput"></pre>
+    </section>
+  </main>
+
+  <footer>
+    <p>Known Web Bluetooth limitations vs. the Android app: no raw ATT auth/encryption status
+    codes (browser only exposes a generic error), and only pre-declared services are visible.
+    See web/README.md. No lock/unlock command is implemented -- see /NOTICE.md.</p>
+  </footer>
+
+  <script type="module" src="js/app.js"></script>
+</body>
+</html>
