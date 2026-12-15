@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- Simplified Bluetooth glyph, kept inside the ~66dp adaptive-icon safe zone. -->
+    <path
+        android:fillColor="#4FD1C5"
+        android:pathData="M49,30 L59,38 L49,46 L49,30 Z" />
+    <path
+        android:fillColor="#4FD1C5"
+        android:pathData="M49,62 L59,70 L49,78 L49,62 Z" />
+    <path
+        android:fillColor="#4FD1C5"
+        android:strokeColor="#4FD1C5"
+        android:strokeWidth="4"
+        android:pathData="M54,20 L54,88 M39,38 L69,70 M39,70 L69,38" />
+</vector>
