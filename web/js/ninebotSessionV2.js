@@ -289,9 +289,21 @@ export class NinebotSessionV2 {
     const maxAuthCycles = 4;
     let auth = null;
     for (let cycle = 0; cycle < maxAuthCycles && !auth; cycle++) {
+      if (!this.isConnected()) {
+        return this.fail(
+          'The vehicle closed the connection during authentication. It is most likely still '
+          + 'linked to another client and refusing this session.',
+        );
+      }
       // eslint-disable-next-line no-await-in-loop
       auth = await this.request(this.board, CmdV2.AUTH, 0, payload, CmdV2.AUTH, 4000);
       if (auth || cycle === maxAuthCycles - 1) break;
+      if (!this.isConnected()) {
+        return this.fail(
+          'The vehicle closed the connection during authentication. It is most likely still '
+          + 'linked to another client and refusing this session.',
+        );
+      }
       this.note(`AUTH unanswered (attempt ${cycle + 1}/${maxAuthCycles}); re-asserting the password and retrying...`);
       // eslint-disable-next-line no-await-in-loop
       await this.request(this.board, CmdV2.SET_PWD, 0, this.password, CmdV2.SET_PWD, 8000);

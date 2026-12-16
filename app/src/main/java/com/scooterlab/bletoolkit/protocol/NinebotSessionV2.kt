@@ -305,8 +305,20 @@ class NinebotSessionV2(
         val maxAuthCycles = 4
         var auth: NbFrameV2? = null
         for (cycle in 0 until maxAuthCycles) {
+            if (!isConnected()) {
+                return fail(
+                    "The vehicle closed the connection during authentication. It is most likely " +
+                        "still linked to another client and refusing this session.",
+                )
+            }
             auth = request(board, NbCommandV2.AUTH.value, 0, payload, NbCommandV2.AUTH.value, 4000)
             if (auth != null || cycle == maxAuthCycles - 1) break
+            if (!isConnected()) {
+                return fail(
+                    "The vehicle closed the connection during authentication. It is most likely " +
+                        "still linked to another client and refusing this session.",
+                )
+            }
             gatt.note("AUTH unanswered (attempt ${cycle + 1}/$maxAuthCycles); re-asserting the password and retrying...")
             request(board, NbCommandV2.SET_PWD.value, 0, password!!, NbCommandV2.SET_PWD.value, 8000)
             crypto.setKey(password!!, authParam)

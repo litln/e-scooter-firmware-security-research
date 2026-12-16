@@ -62,10 +62,18 @@ server.listen(PORT, '127.0.0.1', () => {
 });
 
 function openBrowser(url) {
-  const cmd = process.platform === 'win32'
-    ? `start "" "${url}"`
-    : process.platform === 'darwin'
-      ? `open "${url}"`
-      : `xdg-open "${url}"`;
+  if (process.platform === 'win32') {
+    // `start chrome "<url>"` resolves via the "App Paths" registry key Chrome's installer
+    // registers, so this opens Chrome specifically rather than whatever the OS default
+    // browser is set to (which can be a different browser entirely). If Chrome isn't
+    // installed/registered, fall back to the OS default so the page still opens somehow.
+    exec(`start chrome "${url}"`, (err) => {
+      if (err) exec(`start "" "${url}"`, () => {});
+    });
+    return;
+  }
+  const cmd = process.platform === 'darwin'
+    ? `open -a "Google Chrome" "${url}" || open "${url}"`
+    : `xdg-open "${url}"`;
   exec(cmd, () => {}); // best-effort; if it fails, the console message above still has the URL
 }
