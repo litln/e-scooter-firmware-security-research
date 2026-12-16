@@ -150,6 +150,7 @@ class NinebotSessionV2(private val gatt: GattClient, private val scope: Coroutin
     private var collectJob: Job? = null
     private var undecryptable = 0 // replies seen during SET_PWD that decrypted with the wrong
     // key -- i.e. the vehicle is actively talking back, just not to us (see setPassword()).
+    private val recentTx = mutableListOf<ByteArray>() // last few frames we sent, for echoLength()
 
     /** True while the native GATT link is actually open. Checked on every SET_PWD poll so a
      *  vehicle that drops the connection (because it isn't going to pair) fails fast instead of
@@ -373,10 +374,30 @@ class NinebotSessionV2(private val gatt: GattClient, private val scope: Coroutin
         }
     }
 
+    /** How many leading bytes of [raw] echo a frame we just sent, or 0. Some vehicles
+     *  (protocol_v2.py notes this on an E110SE) send back the frames they take in, ours included
+     *  -- with writes cut to 20 bytes that can come back as a whole sent frame, or as a cut-off
+     *  start of one followed by the next real frame's sync bytes. Decrypting an echo with our own
+     *  key succeeds (it's exactly what we just encrypted), which is harmless; a *partial* echo
+     *  straddling a chunk boundary does not decrypt, and -- critically -- during [setPassword]
+     *  that gets misread as "the vehicle replied with a key we don't have, so it's bound to
+     *  another client", a false positive this exists to rule out. Matching only a few header
+     *  bytes would not do: the header is the same for every frame of a given length. */
+    private fun echoLength(raw: ByteArray): Int {
+        for (sent in recentTx) {
+            var common = 0
+            val n = minOf(sent.size, raw.size)
+            while (common < n && sent[common] == raw[common]) common += 1
+            val looksLikeSync = common + 1 < raw.size &&
+                raw[common] == SYNC1_V2 &&
+                (raw[common + 1] == 0xA5.toByte() || raw[common + 1] == 0xB5.toByte())
+            if (common == sent.size || (common >= 9 && looksLikeSync)) return common
+        }
+        return 0
+    }
+
     /** Reassembles notification fragments into decrypted frames, same sync-byte scan as
-     *  protocol_v2.py's `_on_notify` -- simplified to drop (rather than resync inside) a frame
-     *  that fails to decrypt, since this app has no observed need yet for the upstream project's
-     *  echo-skipping special case. */
+     *  protocol_v2.py's `_on_notify`. */
     private suspend fun collectNotifications() {
         gatt.notifications.collect { (uuid, bytes) ->
             if (notifyChars.none { it.uuid == uuid }) return@collect
@@ -401,6 +422,13 @@ class NinebotSessionV2(private val gatt: GattClient, private val scope: Coroutin
                 val raw = receiveBuffer.copyOfRange(0, total)
                 receiveBuffer = receiveBuffer.copyOfRange(total, receiveBuffer.size)
 
+                val echo = echoLength(raw)
+                if (echo > 0) {
+                    receiveBuffer = raw.copyOfRange(echo, raw.size) + receiveBuffer
+                    gatt.note("Ignoring the vehicle's echo of our own frame ($echo bytes).")
+                    continue
+                }
+
                 val (plaintext, decStatus) = crypto.decrypt(raw)
                 if (decStatus != NbCryptoV2.SUCCESS) {
                     // A reply we cannot decrypt is indistinguishable from no reply at all unless
@@ -418,6 +446,8 @@ class NinebotSessionV2(private val gatt: GattClient, private val scope: Coroutin
     private suspend fun send(plaintext: ByteArray) {
         val wc = writeChar ?: return
         val data = crypto.encrypt(plaintext)
+        recentTx.add(data)
+        while (recentTx.size > 4) recentTx.removeAt(0)
         // Chunked to 20 bytes like NinebotSession.kt's send() -- AUTH (27 bytes) / SET_PWD (29
         // bytes) both exceed the minimum ATT MTU, so some fragmentation is unavoidable. The
         // vehicle is expected to reassemble.

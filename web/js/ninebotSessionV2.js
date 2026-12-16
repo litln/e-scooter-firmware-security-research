@@ -341,10 +341,29 @@ export class NinebotSessionV2 {
     }
   }
 
+  /** How many leading bytes of `raw` echo a frame we just sent, or 0. Some vehicles (protocol_v2.py
+   *  notes this on an E110SE) send back the frames they take in, ours included -- with writes cut
+   *  to 20 bytes that can come back as a whole sent frame, or as a cut-off start of one followed by
+   *  the next real frame's sync bytes. Decrypting an echo with our own key succeeds (it's exactly
+   *  what we just encrypted), which is harmless; a *partial* echo straddling a chunk boundary does
+   *  not decrypt, and -- critically -- during setPassword() that gets misread as "the vehicle
+   *  replied with a key we don't have, so it's bound to another client", a false positive this
+   *  exists to rule out. Matching only a few header bytes would not do: the header is the same for
+   *  every frame of a given length. */
+  echoLength(raw) {
+    for (const sent of this._recentTx) {
+      let common = 0;
+      const n = Math.min(sent.length, raw.length);
+      while (common < n && sent[common] === raw[common]) common += 1;
+      const next2 = raw.slice(common, common + 2);
+      const looksLikeSync = next2.length === 2 && next2[0] === SYNC1 && (next2[1] === 0xa5 || next2[1] === 0xb5);
+      if (common === sent.length || (common >= 9 && looksLikeSync)) return common;
+    }
+    return 0;
+  }
+
   /** Reassembles notification fragments into decrypted frames, same sync-byte scan as
-   *  protocol_v2.py's _on_notify -- simplified to drop (rather than resync inside) a frame that
-   *  fails to decrypt, since this app has no observed need yet for the upstream project's
-   *  echo-skipping special case. */
+   *  protocol_v2.py's _on_notify. */
   async onNotification(bytes) {
     this.receiveBuffer = concatBytes(this.receiveBuffer, bytes);
 
@@ -366,6 +385,13 @@ export class NinebotSessionV2 {
 
       const raw = this.receiveBuffer.slice(0, total);
       this.receiveBuffer = this.receiveBuffer.slice(total);
+
+      const echo = this.echoLength(raw);
+      if (echo) {
+        this.receiveBuffer = concatBytes(raw.slice(echo), this.receiveBuffer);
+        this.note(`Ignoring the vehicle's echo of our own frame (${echo} bytes).`);
+        continue;
+      }
 
       // eslint-disable-next-line no-await-in-loop
       const { plaintext, status } = await this.crypto.decrypt(raw);
