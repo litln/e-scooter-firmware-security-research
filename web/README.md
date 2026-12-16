@@ -84,3 +84,40 @@ shared with you.
    less certain than the Android app's inspector.
 
 See `js/bleDevice.js` for where each of these is implemented/worked around.
+
+## Windows: auto-update watcher
+
+`update-watcher.ps1` keeps a deployed copy of this app's Windows build up to date without
+manual re-downloading. It polls GitHub's public commits API for changes to
+`web/releases/NinebotBLEToolkit-web-win.zip` (the built zip lives at that fixed path and gets
+replaced each time a new build ships), and when it sees a new commit: stops the running exe,
+downloads the new zip from `raw.githubusercontent.com`, wipes and re-extracts the target
+folder, and relaunches the exe.
+
+```powershell
+# One check, then exit -- good for Task Scheduler (see below).
+powershell -ExecutionPolicy Bypass -File update-watcher.ps1 -Once
+
+# Or run it as a long-lived loop in its own window, checking every 5 minutes:
+powershell -ExecutionPolicy Bypass -File update-watcher.ps1
+```
+
+Defaults to `C:\Users\litnl\Desktop\Projects\NinebotBLEToolkit-web`; override with
+`-TargetDir "<path>"`. Override the poll interval with `-CheckIntervalSeconds <n>`.
+
+To run it "24/7" without leaving a terminal window open and without relying on the script's
+own loop (so it survives logoff/reboot), register it as a scheduled task that fires every
+5 minutes instead:
+
+```powershell
+schtasks /Create /TN "NinebotBLEToolkit Updater" /SC MINUTE /MO 5 /RL LIMITED `
+  /TR "powershell -ExecutionPolicy Bypass -WindowStyle Hidden -File \"C:\path\to\update-watcher.ps1\" -Once"
+```
+
+This was written and syntax-reviewed without a Windows machine available to actually run it
+on -- it only uses cmdlets built into PowerShell 5.1+ (shipped with Windows 10/11), but it
+hasn't been run against the real thing yet. Try it and report back anything that breaks.
+
+The exe itself also now opens Chrome specifically on launch (via `start chrome "<url>"`,
+which resolves through the registry key Chrome's installer registers), instead of following
+whatever browser Windows has set as the OS default.
