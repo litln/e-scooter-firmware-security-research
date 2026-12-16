@@ -58,6 +58,21 @@
           <span id="protocolBadge" class="protocol-badge hidden"></span>
         </div>
 
+        <details id="manualPasswordDetails" class="hint-box">
+          <summary>Already have a pairing password? (vehicle bound to another client)</summary>
+          <p>If "Confirm pairing" keeps failing with "still bound to another client," retrying
+          won't help &mdash; the vehicle already has a password registered to the official app
+          and won't accept a new one. The only way in is the actual password it's already using
+          (recovered some other way, e.g. a capture of the official app's own pairing exchange).
+          Enter it here as 32 hex characters (16 bytes) to skip straight to authentication.</p>
+          <input id="manualPasswordInput" type="text" placeholder="32 hex characters, e.g. 6f6addfb81...94" maxlength="40">
+          <div class="hint-box-actions">
+            <button id="useManualPasswordBtn" type="button">Use this password</button>
+            <button id="forgetPasswordBtn" type="button" class="secondary">Forget saved password for this vehicle</button>
+          </div>
+          <p id="manualPasswordMsg" class="callout-meta">&nbsp;</p>
+        </details>
+
         <ol id="handshakeSteps" class="steps">
           <li class="step" data-step="uart"><span class="step-dot"></span><span class="step-label">Find UART service</span></li>
           <li class="step" data-step="init"><span class="step-dot"></span><span class="step-label">Exchange session key</span></li>

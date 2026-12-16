@@ -30,6 +30,10 @@ const protocolBadge = el('protocolBadge');
 const pairingCallout = el('pairingCallout');
 const pairingProgressBar = el('pairingProgressBar');
 const pairingProgressText = el('pairingProgressText');
+const manualPasswordInput = el('manualPasswordInput');
+const useManualPasswordBtn = el('useManualPasswordBtn');
+const forgetPasswordBtn = el('forgetPasswordBtn');
+const manualPasswordMsg = el('manualPasswordMsg');
 const registerTableBody = document.querySelector('#registerTable tbody');
 const stepEls = {
   uart: document.querySelector('.step[data-step="uart"]'),
@@ -226,6 +230,33 @@ function renderPairingProgress({ attempt, remainingMs, totalMs }) {
   pairingProgressText.textContent = `Attempt ${attempt} • ${secondsLeft}s left — still sending pairing requests, this is normal.`;
 }
 
+let pendingManualPassword = null; // set via the "Use this password" button below
+
+useManualPasswordBtn.addEventListener('click', () => {
+  const clean = manualPasswordInput.value.replace(/[^0-9a-fA-F]/g, '');
+  if (clean.length !== 32) {
+    pendingManualPassword = null;
+    manualPasswordMsg.textContent = `Must be 16 bytes (32 hex characters); got ${clean.length}. Not saved.`;
+    manualPasswordMsg.style.color = 'var(--warn)';
+    return;
+  }
+  pendingManualPassword = clean;
+  manualPasswordMsg.textContent = 'Saved. Click "Run auth handshake" above to connect with it.';
+  manualPasswordMsg.style.color = 'var(--accent)';
+});
+
+forgetPasswordBtn.addEventListener('click', () => {
+  pendingManualPassword = null;
+  manualPasswordInput.value = '';
+  if (session instanceof NinebotSessionV2 && session.serial) {
+    session.forgetSavedPassword(session.serial);
+    manualPasswordMsg.textContent = `Cleared the manual password field and forgot the saved password for ${session.serial}.`;
+  } else {
+    manualPasswordMsg.textContent = 'Cleared the manual password field.';
+  }
+  manualPasswordMsg.style.color = 'var(--muted)';
+});
+
 handshakeBtn.addEventListener('click', async () => {
   if (!ble.device) return;
   handshakeBtn.disabled = true;
@@ -241,6 +272,10 @@ handshakeBtn.addEventListener('click', async () => {
     const v2 = new NinebotSessionV2(ble);
     v2.onStatusChange(renderHandshakeStatus);
     v2.onPairingProgress(renderPairingProgress);
+    if (pendingManualPassword) {
+      v2.setManualPassword(pendingManualPassword);
+      v2.note('Using the manually-entered pairing password; skipping SET_PWD entirely.');
+    }
     session = v2;
     lastLiveStep = 0;
     status = await v2.start(ble.device?.name);

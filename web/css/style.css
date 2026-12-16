@@ -280,3 +280,17 @@ th { color: var(--muted); font-weight: 500; font-size: 0.78rem; text-transform: 
   border-radius: 999px;
   transition: width 0.4s linear;
 }
+
+/* --- Manual pairing-password entry (vehicle locked to another client) --- */
+.hint-box {
+  margin-top: 16px;
+  padding: 12px 14px;
+  border-radius: 8px;
+  background: var(--bg);
+  border: 1px solid var(--border);
+}
+.hint-box summary { cursor: pointer; color: var(--muted); font-size: 0.84rem; user-select: none; }
+.hint-box p { color: var(--muted); font-size: 0.82rem; margin: 8px 0; }
+.hint-box input { margin-bottom: 10px; font-family: var(--mono, monospace); }
+.hint-box-actions { display: flex; gap: 8px; flex-wrap: wrap; }
+.hint-box-actions button { padding: 7px 12px; font-size: 0.82rem; }

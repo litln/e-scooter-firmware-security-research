@@ -117,6 +117,26 @@ export class NinebotSessionV2 {
     this._recentTx = [];
     this._undecryptable = 0; // replies seen during SET_PWD that decrypted with the wrong key --
     // i.e. the vehicle is actively talking back, just not to us (see setPassword()).
+    this._manualPassword = false; // true once setManualPassword() has been used -- see start().
+  }
+
+  /** For a vehicle that's already bound to another client (the official app) and will never
+   *  accept a brand-new SET_PWD -- see setPassword()'s "bound to another client" fail reasons.
+   *  ha-ninebot's own config flow hits the same wall and solves it the same way: there is no
+   *  way to register a new password on such a vehicle, so skip that step entirely and go
+   *  straight to AUTH with a password recovered some other way (e.g. a capture of the official
+   *  app's own SET_PWD exchange, decrypted with the same device-name-derived key this app uses
+   *  for that phase -- that key isn't secret, only the random password it carries is).
+   *  hex must be exactly 32 hex characters (16 bytes). Call before start(). */
+  setManualPassword(hex) {
+    const clean = String(hex || '').replace(/[^0-9a-fA-F]/g, '');
+    if (clean.length !== 32) {
+      throw new Error(`Pairing password must be 16 bytes (32 hex characters); got ${clean.length}.`);
+    }
+    const out = new Uint8Array(16);
+    for (let i = 0; i < 16; i++) out[i] = parseInt(clean.substr(i * 2, 2), 16);
+    this.password = out;
+    this._manualPassword = true;
   }
 
   /** True while the native GATT link is actually open. Checked on every SET_PWD poll so a
@@ -272,10 +292,16 @@ export class NinebotSessionV2 {
     this.receiveBuffer = new Uint8Array(0);
     this.drain();
 
-    if (!(this.password && hasStoredPassword)) {
+    // A manually-supplied password (setManualPassword(), for a vehicle that will never accept a
+    // new SET_PWD) always skips straight to AUTH, regardless of what the vehicle's own
+    // hasStoredPassword flag says -- it's talking about *its* idea of a stored password, which
+    // is exactly the one we're trying to route around.
+    if (!(this.password && (hasStoredPassword || this._manualPassword))) {
       await this.crypto.setKey(new TextEncoder().encode(name), this.authParam);
       const ok = await this.setPassword(pairingWaitMs, hasStoredPassword);
       if (ok !== true) return ok;
+    } else if (this._manualPassword) {
+      this.note('Using the manually-entered pairing password; skipping SET_PWD.');
     }
 
     this.setStatus(SessionStatusV2.AUTHENTICATING);
