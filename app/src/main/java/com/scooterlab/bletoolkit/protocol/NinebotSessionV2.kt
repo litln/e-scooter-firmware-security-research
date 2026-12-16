@@ -132,7 +132,11 @@ sealed class SessionStatusV2 {
  * legacy-protocol equivalent this mirrors, and [NbCryptoV2]'s doc comment for why this is a
  * close port rather than a from-scratch reimplementation.
  */
-class NinebotSessionV2(private val gatt: GattClient, private val scope: CoroutineScope) {
+class NinebotSessionV2(
+    private val gatt: GattClient,
+    private val scope: CoroutineScope,
+    private val context: android.content.Context? = null,
+) {
     private var crypto = NbCryptoV2()
     private var generation: String? = null
     private var board: Int = BOARD_BLE_V2
@@ -157,6 +161,37 @@ class NinebotSessionV2(private val gatt: GattClient, private val scope: Coroutin
      *  spending the rest of pairingWaitMs writing into a dead connection -- see setPassword(). */
     private fun isConnected(): Boolean =
         gatt.state.value.let { it is ConnectionState.Connected || it is ConnectionState.Ready || it is ConnectionState.DiscoveringServices }
+
+    // -- password persistence ---------------------------------------------------------------
+    // Real clients (the official app, XioDash) do the SET_PWD/button-press ceremony once and
+    // keep the resulting password forever after, which is what lets them "just connect" on
+    // every later open instead of re-pairing. Without this, every run of this app looked like a
+    // brand-new first-time pairing attempt to the vehicle -- which a vehicle that already holds
+    // someone else's password will never accept (see setPassword()'s fail reasons). Keyed by
+    // serial, not MAC: a BLE MAC can rotate, the vehicle's own serial doesn't.
+    private val prefs: android.content.SharedPreferences? by lazy {
+        context?.getSharedPreferences("ninebot_v2_passwords", android.content.Context.MODE_PRIVATE)
+    }
+
+    private fun loadSavedPassword(serialNumber: String): ByteArray? {
+        if (serialNumber.isEmpty()) return null
+        val hex = prefs?.getString(serialNumber, null) ?: return null
+        return try {
+            hex.chunked(2).map { it.toInt(16).toByte() }.toByteArray().takeIf { it.size == 16 }
+        } catch (_: NumberFormatException) {
+            null
+        }
+    }
+
+    private fun savePassword(serialNumber: String, pwd: ByteArray) {
+        if (serialNumber.isEmpty()) return
+        prefs?.edit()?.putString(serialNumber, pwd.joinToString("") { "%02x".format(it) })?.apply()
+    }
+
+    private fun forgetSavedPassword(serialNumber: String) {
+        if (serialNumber.isEmpty()) return
+        prefs?.edit()?.remove(serialNumber)?.apply()
+    }
 
     private val _status = MutableStateFlow<SessionStatusV2>(SessionStatusV2.NotStarted)
     val status: StateFlow<SessionStatusV2> = _status
@@ -232,6 +267,16 @@ class NinebotSessionV2(private val gatt: GattClient, private val scope: Coroutin
         authParam = response.payload.copyOfRange(0, 16)
         serial = String(response.payload.copyOfRange(16, 30), Charsets.US_ASCII).trimEnd('\u0000').trim()
         val hasStoredPassword = response.index != 0
+        if (password == null) {
+            // A password this app registered on an earlier run/launch -- real clients (the
+            // official app, XioDash) do the SET_PWD/button-press ceremony once and keep reusing
+            // the result, which is what "just connects" without a fresh login every time. See
+            // loadSavedPassword()'s doc comment.
+            loadSavedPassword(serial.orEmpty())?.let {
+                password = it
+                gatt.note("Using a password saved from a previous pairing with this vehicle.")
+            }
+        }
         gatt.note(
             "Got a challenge from ${if (generation == "gen3") "the Ninebot service" else "Nordic UART"}; " +
                 "serial ${serial.takeUnless { it.isNullOrEmpty() } ?: "(unknown)"}. Stored pairing reported: $hasStoredPassword.",
@@ -273,8 +318,10 @@ class NinebotSessionV2(private val gatt: GattClient, private val scope: Coroutin
         }
         if (auth.index != 1) {
             password = null // force a fresh pairing next time
+            forgetSavedPassword(serial.orEmpty()) // it's not valid anymore; don't keep offering it
             return fail("Vehicle rejected authentication -- the stored pairing is no longer valid. Reconnect and confirm pairing on the vehicle again.")
         }
+        savePassword(serial.orEmpty(), password!!) // so the next connection can skip SET_PWD entirely
         gatt.note("Authenticated -- session is live.")
         _status.value = SessionStatusV2.Authenticated
         return SessionStatusV2.Authenticated

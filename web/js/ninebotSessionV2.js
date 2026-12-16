@@ -126,6 +126,42 @@ export class NinebotSessionV2 {
     return !!(this.ble.device && this.ble.device.gatt && this.ble.device.gatt.connected);
   }
 
+  // -- password persistence ------------------------------------------------------------------
+  // Real clients (the official app, XioDash) do the SET_PWD/button-press ceremony once and keep
+  // the resulting password forever after, which is what lets them "just connect" on every later
+  // open instead of re-pairing. Without this, every run of this app looked like a brand-new
+  // first-time pairing attempt to the vehicle -- which a vehicle that already holds someone
+  // else's password will never accept (see setPassword()'s fail reasons). Keyed by serial, not
+  // the Web Bluetooth device.id: that id is a browser-generated, per-origin opaque value, not
+  // the vehicle's own stable identifier.
+  static _storageKey(serial) {
+    return `ninebot-v2-password:${serial}`;
+  }
+
+  loadSavedPassword(serial) {
+    if (!serial || typeof localStorage === 'undefined') return null;
+    const hex = localStorage.getItem(NinebotSessionV2._storageKey(serial));
+    if (!hex || hex.length !== 32) return null;
+    try {
+      const out = new Uint8Array(16);
+      for (let i = 0; i < 16; i++) out[i] = parseInt(hex.substr(i * 2, 2), 16);
+      return out;
+    } catch {
+      return null;
+    }
+  }
+
+  savePassword(serial, pwd) {
+    if (!serial || typeof localStorage === 'undefined') return;
+    const hex = Array.from(pwd).map((b) => b.toString(16).padStart(2, '0')).join('');
+    localStorage.setItem(NinebotSessionV2._storageKey(serial), hex);
+  }
+
+  forgetSavedPassword(serial) {
+    if (!serial || typeof localStorage === 'undefined') return;
+    localStorage.removeItem(NinebotSessionV2._storageKey(serial));
+  }
+
   onStatusChange(fn) {
     this.statusListeners.push(fn);
     return () => { this.statusListeners = this.statusListeners.filter((f) => f !== fn); };
@@ -220,6 +256,15 @@ export class NinebotSessionV2 {
     this.authParam = response.payload.slice(0, 16);
     this.serial = new TextDecoder('ascii', { fatal: false }).decode(response.payload.slice(16, 30)).replace(/\0/g, '').trim();
     const hasStoredPassword = response.index !== 0;
+    if (!this.password) {
+      // A password this app registered on an earlier run -- see loadSavedPassword()'s doc
+      // comment for why this is what lets a later connection skip straight to AUTH.
+      const saved = this.loadSavedPassword(this.serial);
+      if (saved) {
+        this.password = saved;
+        this.note('Using a password saved from a previous pairing with this vehicle.');
+      }
+    }
     this.note(`Got a challenge from ${this.generation === 'gen3' ? 'the Ninebot service' : 'Nordic UART'}; serial ${this.serial || '(unknown)'}. Stored pairing reported: ${hasStoredPassword}.`);
 
     this.crypto.setAuth(this.authParam);
@@ -257,8 +302,10 @@ export class NinebotSessionV2 {
     }
     if (auth.index !== 1) {
       this.password = null; // force a fresh pairing next time
+      this.forgetSavedPassword(this.serial); // it's not valid anymore; don't keep offering it
       return this.fail('Vehicle rejected authentication -- the stored pairing is no longer valid. Reconnect and confirm pairing on the vehicle again.');
     }
+    this.savePassword(this.serial, this.password); // so the next connection can skip SET_PWD entirely
     this.note('Authenticated -- session is live.');
     this.setStatus(SessionStatusV2.AUTHENTICATED);
     return SessionStatusV2.AUTHENTICATED;

@@ -21,7 +21,7 @@ import kotlinx.coroutines.launch
 class DeviceSession(device: BluetoothDevice, context: android.content.Context, scope: CoroutineScope) {
     val gatt = GattClient(context, device)
     val ninebot = NinebotSession(gatt, scope)
-    val ninebotV2 = NinebotSessionV2(gatt, scope)
+    val ninebotV2 = NinebotSessionV2(gatt, scope, context)
     val deviceName: String? = try { device.name } catch (_: SecurityException) { null }
 
     private val _registerResults = MutableStateFlow<Map<String, Result<String>>>(emptyMap())
