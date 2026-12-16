@@ -298,23 +298,26 @@ class NinebotSessionV2(
         gatt.note("Sending AUTH...")
         val payload = padRight(serial.orEmpty().encodeToByteArray(), 14)
         crypto.setKey(password!!, authParam)
-        var auth = request(board, NbCommandV2.AUTH.value, 0, payload, NbCommandV2.AUTH.value, 4000)
-        if (auth == null) {
-            // Some models won't answer AUTH until the password is re-asserted this session,
-            // even when PRE_COMM already reported a stored one -- the upstream project found
-            // this from a decrypted capture of the official app (three ignored AUTH attempts,
-            // then SET_PWD, then the next AUTH answered). Re-assert once and retry.
-            gatt.note("AUTH unanswered; re-asserting the password and retrying...")
+        // Some models won't answer AUTH until the password is re-asserted this session, even
+        // when PRE_COMM already reported a stored one -- the upstream project's own decrypted
+        // capture of the official app on a real device shows three ignored AUTH attempts before
+        // SET_PWD, then the next AUTH answered. Budget enough cycles for that, not just one retry.
+        val maxAuthCycles = 4
+        var auth: NbFrameV2? = null
+        for (cycle in 0 until maxAuthCycles) {
+            auth = request(board, NbCommandV2.AUTH.value, 0, payload, NbCommandV2.AUTH.value, 4000)
+            if (auth != null || cycle == maxAuthCycles - 1) break
+            gatt.note("AUTH unanswered (attempt ${cycle + 1}/$maxAuthCycles); re-asserting the password and retrying...")
             request(board, NbCommandV2.SET_PWD.value, 0, password!!, NbCommandV2.SET_PWD.value, 8000)
             crypto.setKey(password!!, authParam)
-            auth = request(board, NbCommandV2.AUTH.value, 0, payload, NbCommandV2.AUTH.value, 4000)
-            if (auth == null) {
-                return fail(
-                    "Vehicle did not answer authentication, with or without re-asserting the " +
-                        "password. The usual cause is a wrong pairing password -- a frame the " +
-                        "vehicle cannot authenticate is dropped silently rather than refused.",
-                )
-            }
+        }
+        if (auth == null) {
+            return fail(
+                "Vehicle did not answer authentication after $maxAuthCycles attempts, with or " +
+                    "without re-asserting the password. The usual cause is a wrong pairing " +
+                    "password -- a frame the vehicle cannot authenticate is dropped silently " +
+                    "rather than refused.",
+            )
         }
         if (auth.index != 1) {
             password = null // force a fresh pairing next time

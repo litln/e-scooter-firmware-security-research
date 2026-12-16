@@ -282,23 +282,28 @@ export class NinebotSessionV2 {
     this.note('Sending AUTH...');
     const payload = padRight(new TextEncoder().encode(this.serial || ''), 14);
     await this.crypto.setKey(this.password, this.authParam);
-    let auth = await this.request(this.board, CmdV2.AUTH, 0, payload, CmdV2.AUTH, 4000);
-    if (!auth) {
-      // Some models won't answer AUTH until the password is re-asserted this session, even
-      // when PRE_COMM already reported a stored one -- the upstream project found this from a
-      // decrypted capture of the official app (three ignored AUTH attempts, then SET_PWD, then
-      // the next AUTH answered). Re-assert once and retry.
-      this.note('AUTH unanswered; re-asserting the password and retrying...');
-      await this.request(this.board, CmdV2.SET_PWD, 0, this.password, CmdV2.SET_PWD, 8000);
-      await this.crypto.setKey(this.password, this.authParam);
+    // Some models won't answer AUTH until the password is re-asserted this session, even when
+    // PRE_COMM already reported a stored one -- the upstream project's own decrypted capture of
+    // the official app on a real device shows three ignored AUTH attempts before SET_PWD, then
+    // the next AUTH answered. Budget enough cycles for that, not just one retry.
+    const maxAuthCycles = 4;
+    let auth = null;
+    for (let cycle = 0; cycle < maxAuthCycles && !auth; cycle++) {
+      // eslint-disable-next-line no-await-in-loop
       auth = await this.request(this.board, CmdV2.AUTH, 0, payload, CmdV2.AUTH, 4000);
-      if (!auth) {
-        return this.fail(
-          'Vehicle did not answer authentication, with or without re-asserting the password. '
-          + 'The usual cause is a wrong pairing password -- a frame the vehicle cannot '
-          + 'authenticate is dropped silently rather than refused.',
-        );
-      }
+      if (auth || cycle === maxAuthCycles - 1) break;
+      this.note(`AUTH unanswered (attempt ${cycle + 1}/${maxAuthCycles}); re-asserting the password and retrying...`);
+      // eslint-disable-next-line no-await-in-loop
+      await this.request(this.board, CmdV2.SET_PWD, 0, this.password, CmdV2.SET_PWD, 8000);
+      // eslint-disable-next-line no-await-in-loop
+      await this.crypto.setKey(this.password, this.authParam);
+    }
+    if (!auth) {
+      return this.fail(
+        `Vehicle did not answer authentication after ${maxAuthCycles} attempts, with or without `
+        + 're-asserting the password. The usual cause is a wrong pairing password -- a frame '
+        + 'the vehicle cannot authenticate is dropped silently rather than refused.',
+      );
     }
     if (auth.index !== 1) {
       this.password = null; // force a fresh pairing next time
