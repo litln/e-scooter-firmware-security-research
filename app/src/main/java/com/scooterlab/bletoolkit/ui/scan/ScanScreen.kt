@@ -90,9 +90,13 @@ fun ScanScreen(viewModel: BleToolkitViewModel, onDeviceSelected: (String) -> Uni
             }
         }
 
+        // Sorted by first-seen order (stable once a device appears), not live RSSI -- RSSI
+        // fluctuates on every advertisement, which used to reorder the whole list several times a
+        // second and make entries jump around under the user's finger. RSSI is still shown per
+        // row below, just no longer driving the sort.
         val sorted = devicesByAddress.values.sortedWith(
             compareByDescending<com.scooterlab.bletoolkit.ble.ScanDevice> { it.looksLikeScooterCandidate }
-                .thenByDescending { it.rssi },
+                .thenBy { it.firstSeenMillis },
         )
 
         LazyColumn(modifier = Modifier.fillMaxSize().padding(horizontal = 16.dp)) {

@@ -24,6 +24,7 @@ data class ScanDevice(
     val serviceUuids: List<ParcelUuid>,
     val isConnectable: Boolean,
     val lastSeenMillis: Long,
+    val firstSeenMillis: Long,
 ) {
     /**
      * Best-effort "is this a Ninebot/Xiaomi-family scooter" guess, purely to sort likely
@@ -89,6 +90,12 @@ class BleScanner(private val context: Context) {
                 sparse.valueAt(i)?.let { manufacturerData[key] = it }
             }
         }
+        val now = System.currentTimeMillis()
+        // Re-sorting the list by live RSSI on every advertisement (which arrives several times a
+        // second per device) made entries constantly swap positions under the user's finger.
+        // firstSeenMillis is set once and never touched again, so ScanScreen can sort on it
+        // instead -- order locks in the moment a device first appears and stays put from then on.
+        val firstSeen = _devices.value[result.device.address]?.firstSeenMillis ?: now
         val entry = ScanDevice(
             device = result.device,
             address = result.device.address,
@@ -97,7 +104,8 @@ class BleScanner(private val context: Context) {
             manufacturerData = manufacturerData,
             serviceUuids = record?.serviceUuids.orEmpty(),
             isConnectable = result.isConnectable,
-            lastSeenMillis = System.currentTimeMillis(),
+            lastSeenMillis = now,
+            firstSeenMillis = firstSeen,
         )
         _devices.update { it + (entry.address to entry) }
     }
@@ -105,6 +113,12 @@ class BleScanner(private val context: Context) {
     /** Returns false (and sets [lastError]) if BLE isn't available/enabled rather than throwing. */
     @SuppressLint("MissingPermission")
     fun startScan(): Boolean {
+        // Calling BluetoothLeScanner.startScan() twice on the same callback without an
+        // intervening stopScan() fails with SCAN_FAILED_ALREADY_STARTED (error code 1) -- which
+        // is exactly what happens leaving this screen (without pressing Stop) and coming back,
+        // since the screen's LaunchedEffect calls startScan() again unconditionally. Idempotent
+        // no-op instead, here rather than at each call site, so every caller is protected.
+        if (_isScanning.value) return true
         if (!BlePermissions.allGranted(context)) {
             _lastError.value = "Missing runtime permissions: ${BlePermissions.required().joinToString()}"
             return false
