@@ -14,6 +14,7 @@
 package com.scooterlab.bletoolkit.protocol
 
 import android.bluetooth.BluetoothGattCharacteristic
+import com.scooterlab.bletoolkit.ble.ConnectionState
 import com.scooterlab.bletoolkit.ble.GattClient
 import java.security.SecureRandom
 import java.util.UUID
@@ -147,6 +148,14 @@ class NinebotSessionV2(private val gatt: GattClient, private val scope: Coroutin
     private var receiveBuffer = ByteArray(0)
     private val inbox = Channel<NbFrameV2>(capacity = Channel.BUFFERED)
     private var collectJob: Job? = null
+    private var undecryptable = 0 // replies seen during SET_PWD that decrypted with the wrong
+    // key -- i.e. the vehicle is actively talking back, just not to us (see setPassword()).
+
+    /** True while the native GATT link is actually open. Checked on every SET_PWD poll so a
+     *  vehicle that drops the connection (because it isn't going to pair) fails fast instead of
+     *  spending the rest of pairingWaitMs writing into a dead connection -- see setPassword(). */
+    private fun isConnected(): Boolean =
+        gatt.state.value.let { it is ConnectionState.Connected || it is ConnectionState.Ready || it is ConnectionState.DiscoveringServices }
 
     private val _status = MutableStateFlow<SessionStatusV2>(SessionStatusV2.NotStarted)
     val status: StateFlow<SessionStatusV2> = _status
@@ -302,10 +311,18 @@ class NinebotSessionV2(private val gatt: GattClient, private val scope: Coroutin
         val newPassword = ByteArray(16).also { SecureRandom().nextBytes(it) }
         val deadline = System.currentTimeMillis() + pairingWaitMs
         var notified = false
+        undecryptable = 0
         _status.value = SessionStatusV2.AwaitingPairingButtonPress
         var attempt = 0
         while (true) {
             attempt += 1
+            // The vehicle drops the link when it isn't going to pair -- writing on regardless
+            // just produces a wall of confusing GATT-disconnected errors until the deadline
+            // eventually arrives. Bail the moment it happens.
+            if (!isConnected()) {
+                _pairingProgress.value = null
+                return fail("The vehicle closed the connection during pairing. It is most likely still linked to another client and refusing to pair.")
+            }
             val remainingMs = (deadline - System.currentTimeMillis()).coerceAtLeast(0)
             _pairingProgress.value = PairingProgress(attempt, remainingMs, pairingWaitMs)
             val resp = request(board, NbCommandV2.SET_PWD.value, 0, newPassword, NbCommandV2.SET_PWD.value, 2500)
@@ -314,6 +331,13 @@ class NinebotSessionV2(private val gatt: GattClient, private val scope: Coroutin
                 gatt.note("Pairing confirmed on the vehicle.")
                 _pairingProgress.value = null
                 return null
+            }
+            if (resp == null && undecryptable > 0) {
+                // The vehicle did answer, just encrypted with a key we don't have -- it's still
+                // bound to another client and is talking to us with that client's password.
+                // Waiting cannot fix this, so don't wait out the rest of the deadline to say so.
+                _pairingProgress.value = null
+                return fail("The vehicle answered the pairing request but encrypted its reply with a key we do not have, so it is still bound to another client. Unlink it in the Segway-Ninebot app and try again.")
             }
             if (!notified && !alreadyPaired) {
                 gatt.note(
@@ -378,7 +402,13 @@ class NinebotSessionV2(private val gatt: GattClient, private val scope: Coroutin
                 receiveBuffer = receiveBuffer.copyOfRange(total, receiveBuffer.size)
 
                 val (plaintext, decStatus) = crypto.decrypt(raw)
-                if (decStatus != NbCryptoV2.SUCCESS) continue // undecryptable; drop and resync
+                if (decStatus != NbCryptoV2.SUCCESS) {
+                    // A reply we cannot decrypt is indistinguishable from no reply at all unless
+                    // we say so -- during SET_PWD it means the vehicle is answering with a
+                    // password we don't hold (bound to another client). See setPassword().
+                    undecryptable += 1
+                    continue
+                }
                 val frame = parseFrameV2(plaintext) ?: continue
                 inbox.trySend(frame)
             }

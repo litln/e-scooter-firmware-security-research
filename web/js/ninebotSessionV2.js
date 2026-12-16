@@ -115,6 +115,15 @@ export class NinebotSessionV2 {
     this.statusListeners = [];
     this.pairingListeners = [];
     this._recentTx = [];
+    this._undecryptable = 0; // replies seen during SET_PWD that decrypted with the wrong key --
+    // i.e. the vehicle is actively talking back, just not to us (see setPassword()).
+  }
+
+  /** True while the native GATT link is actually open. Checked on every SET_PWD poll so a
+   *  vehicle that drops the connection (because it isn't going to pair) fails fast instead of
+   *  spending the rest of pairingWaitMs writing into a dead connection -- see setPassword(). */
+  isConnected() {
+    return !!(this.ble.device && this.ble.device.gatt && this.ble.device.gatt.connected);
   }
 
   onStatusChange(fn) {
@@ -291,10 +300,17 @@ export class NinebotSessionV2 {
     const password = crypto.getRandomValues(new Uint8Array(16));
     const deadline = Date.now() + pairingWaitMs;
     let notified = false;
+    this._undecryptable = 0;
     this.setStatus(SessionStatusV2.AWAITING_PAIRING_BUTTON);
     let attempt = 0;
     while (true) {
       attempt += 1;
+      // The vehicle drops the link when it isn't going to pair -- writing on regardless just
+      // produces a wall of confusing GATT-disconnected errors until the deadline eventually
+      // arrives. Bail the moment it happens.
+      if (!this.isConnected()) {
+        return this.fail('The vehicle closed the connection during pairing. It is most likely still linked to another client and refusing to pair.');
+      }
       const remainingMs = Math.max(0, deadline - Date.now());
       this.pairingListeners.forEach((fn) => fn({ attempt, remainingMs, totalMs: pairingWaitMs }));
       // eslint-disable-next-line no-await-in-loop
@@ -303,6 +319,12 @@ export class NinebotSessionV2 {
         this.password = password;
         this.note('Pairing confirmed on the vehicle.');
         return true;
+      }
+      if (!resp && this._undecryptable > 0) {
+        // The vehicle did answer, just encrypted with a key we don't have -- it's still bound to
+        // another client and is talking to us with that client's password. Waiting cannot fix
+        // this, so don't wait out the rest of the deadline to say so.
+        return this.fail('The vehicle answered the pairing request but encrypted its reply with a key we do not have, so it is still bound to another client. Unlink it in the Segway-Ninebot app and try again.');
       }
       if (!notified && !alreadyPaired) {
         this.note("Scooter doesn't recognize this app yet -- it needs the power button pressed on the scooter itself to confirm pairing, same as first-time setup in the official app. Waiting...");
@@ -347,7 +369,13 @@ export class NinebotSessionV2 {
 
       // eslint-disable-next-line no-await-in-loop
       const { plaintext, status } = await this.crypto.decrypt(raw);
-      if (status !== 0) continue; // undecryptable (wrong key, or mid-reassembly); drop and resync
+      if (status !== 0) {
+        // A reply we cannot decrypt is indistinguishable from no reply at all unless we say so --
+        // during SET_PWD it means the vehicle is answering with a password we don't hold (bound
+        // to another client). See setPassword(), which inspects this count.
+        this._undecryptable += 1;
+        continue;
+      }
       const frame = parseFrameV2(plaintext);
       if (!frame) continue;
       if (this.inbox.items.length >= 32) this.inbox.items.shift();
